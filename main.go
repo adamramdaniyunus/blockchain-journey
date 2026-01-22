@@ -10,6 +10,7 @@ import (
 	"context"
 	"math/big"
 	"os"
+	"strings"
 	
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -173,9 +174,15 @@ func main() {
 
 		isMatch := txDataHex == dataHash
 
+		var msg string
+		if isMatch {
+			msg = "Data match"
+		} else {
+			msg = "Data does not match"
+		}
 		return c.JSON(fiber.Map{
 			"match": isMatch,
-			"message": isMatch ? "Data match" : "Data does not match"
+			"message": msg,
 		})
 	})
 
@@ -218,6 +225,77 @@ func main() {
 		return c.JSON(fiber.Map{
 			"address": address,
 			"private_key": hex.EncodeToString(privateKeyBytes),
+		})
+	})
+
+	// verify signature without sending tx
+	app.Post("/eth-verify-signature", func(c *fiber.Ctx) error {
+		type Request struct {
+			Address   string `json:"address"`
+			Signature string `json:"signature"`
+			Message   string `json:"message"`
+		}
+
+		var req Request
+		if err := c.BodyParser(&req); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Invalid request body",
+			})
+		}
+
+		msgs := req.Message
+
+		// hash the message cannot use this hash cause metamask didnt sign this way
+		// msgHash := crypto.Keccak256Hash([]byte(req.Message))
+
+		// use this way for hashing message
+		msgHash := crypto.Keccak256Hash(
+			[]byte(fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(msgs), msgs)),
+		)
+
+		// decode signature
+
+		sigHex := req.Signature
+		// remove 0x prefix if present
+		if strings.HasPrefix(sigHex, "0x") {
+			sigHex = sigHex[2:]
+		}
+
+		signatureBytes, err := hex.DecodeString(sigHex)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Invalid signature format",
+			})
+		}
+		
+
+		// adjust V value
+		if signatureBytes[64] >= 27 {
+			signatureBytes[64] -= 27
+		}
+
+		// recover public key
+		pubKey, err := crypto.SigToPub(msgHash.Bytes(), signatureBytes)
+		if err != nil {
+			fmt.Println(err)
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+				"error": "Failed to recover public key",
+			})
+		}
+
+		recoveredAddress := crypto.PubkeyToAddress(*pubKey).Hex()
+
+		isMatch := strings.ToLower(recoveredAddress) == strings.ToLower(req.Address)
+
+		var msg string
+		if isMatch {
+			msg = "Signature is valid"
+		} else {
+			msg = "Signature is invalid"
+		}
+		return c.JSON(fiber.Map{
+			"match": isMatch,
+			"message": msg,
 		})
 	})
 
